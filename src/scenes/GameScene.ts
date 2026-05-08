@@ -28,12 +28,18 @@ const BUBBLE_BASE_SCALE = 1 / BUBBLE_TEXTURE_SCALE;
 const TEXT_RESOLUTION = 3;
 const ROW_GAP = Math.sqrt(3) * RADIUS;
 const COLS = 11;
-const MAX_ROWS = 15;
+const MAX_ROWS = 28;
 const GRID_TOP = 86;
 const GRID_LEFT = (WIDTH - (COLS * DIAMETER + RADIUS)) / 2;
 const SHOOTER_X = WIDTH / 2;
 const SHOOTER_Y = 655;
 const DANGER_Y = 604;
+const AIM_START_OFFSET = 88;
+const SHOT_START_SPEED = 720;
+const SHOT_ACCELERATION = 520;
+const SHOT_MAX_SPEED = 1040;
+const PRESSURE_EVERY_SHOTS = 3;
+const PRESSURE_ROW_FILL_CHANCE = 0.68;
 const WILD_BUBBLE_CHANCE = 0.04;
 const PLAY_COLORS: PlayColor[] = ["red", "blue", "green", "yellow", "violet"];
 const COLOR_HEX: Record<PlayColor, number> = {
@@ -54,6 +60,11 @@ export class GameScene extends Phaser.Scene {
   private shooter!: Phaser.GameObjects.Container;
   private currentPreview!: Phaser.GameObjects.Image;
   private nextPreview!: Phaser.GameObjects.Image;
+  private nextLabel!: Phaser.GameObjects.Text;
+  private sky?: Phaser.GameObjects.Graphics;
+  private playfield?: Phaser.GameObjects.Graphics;
+  private walls?: Phaser.GameObjects.Graphics;
+  private floor?: Phaser.GameObjects.Graphics;
   private scoreText!: Phaser.GameObjects.Text;
   private comboText!: Phaser.GameObjects.Text;
   private menuOverlay!: Phaser.GameObjects.Container;
@@ -65,7 +76,14 @@ export class GameScene extends Phaser.Scene {
   private combo = 0;
   private bestCombo = 0;
   private shots = 0;
+  private pressureRows = 0;
+  private worldHeight = HEIGHT;
+  private shooterY = SHOOTER_Y;
+  private dangerY = DANGER_Y;
   private hasPointerAim = false;
+  private lastAimPointerX = Number.NaN;
+  private lastAimPointerY = Number.NaN;
+  private lastAimShooterY = Number.NaN;
   private state: GameState = "menu";
   private isResolving = false;
 
@@ -74,6 +92,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   create() {
+    this.updateResponsiveMetrics();
     this.createTextures();
     this.createBackdrop();
     this.createHud();
@@ -96,7 +115,7 @@ export class GameScene extends Phaser.Scene {
 
   update(_: number, delta: number) {
     if (this.state === "playing" && !this.isResolving && this.hasPointerAim) {
-      this.syncAimToPointer(this.input.activePointer);
+      this.syncAimToPointer(this.input.activePointer, true);
     }
 
     if (this.state !== "playing" || !this.flying || this.isResolving) {
@@ -105,6 +124,7 @@ export class GameScene extends Phaser.Scene {
 
     const step = delta / 1000;
     const bubble = this.flying;
+    this.accelerateFlyingBubble(bubble, step);
     bubble.image.x += bubble.vx * step;
     bubble.image.y += bubble.vy * step;
 
@@ -134,6 +154,10 @@ export class GameScene extends Phaser.Scene {
     this.combo = 0;
     this.bestCombo = 0;
     this.shots = 0;
+    this.pressureRows = 0;
+    this.lastAimPointerX = Number.NaN;
+    this.lastAimPointerY = Number.NaN;
+    this.lastAimShooterY = Number.NaN;
     this.isResolving = false;
     this.currentColor = this.randomShotColor();
     this.nextColor = this.randomShotColor();
@@ -148,53 +172,77 @@ export class GameScene extends Phaser.Scene {
   }
 
   private buildOpeningRows() {
-    for (let row = 0; row < 7; row += 1) {
-      for (let col = 0; col < COLS; col += 1) {
-        if (row > 4 && Math.random() < 0.2) {
-          continue;
-        }
+    const rowWidths = [10, 8, 6, 4];
+
+    rowWidths.forEach((width, row) => {
+      const startCol = Math.floor((COLS - width) / 2);
+      for (let col = startCol; col < startCol + width; col += 1) {
         this.addGridBubble(row, col, PLAY_COLORS[(row + col + Phaser.Math.Between(0, 2)) % PLAY_COLORS.length]);
       }
-    }
+    });
   }
 
   private createBackdrop() {
-    const sky = this.add.graphics();
-    sky.fillGradientStyle(0xff9bd1, 0x8de8ff, 0xfff27a, 0xb5ff9a, 1);
-    sky.fillRect(-1200, -1200, 2880, 3120);
+    this.sky = this.add.graphics();
+    this.playfield = this.add.graphics();
+    this.walls = this.add.graphics();
+    this.floor = this.add.graphics();
+    this.redrawBackdrop();
+  }
+
+  private redrawBackdrop() {
+    if (!this.sky || !this.playfield || !this.walls || !this.floor) {
+      return;
+    }
+
+    const floorTop = this.floorTop();
+    const playfieldBottom = floorTop + 26;
+    const wallBottom = floorTop + 6;
+
+    this.sky.clear();
+    this.sky.fillGradientStyle(0xffd6ea, 0xffedf6, 0xffbad8, 0xfff2f7, 1);
+    this.sky.fillRect(-1200, -1200, 2880, this.worldHeight + 2400);
 
     const bubbleBackdrops = [
-      { x: -180, y: 120, r: 92, color: 0x4aa3ff, alpha: 0.3 },
-      { x: 80, y: -80, r: 74, color: 0xffcf4a, alpha: 0.34 },
-      { x: 420, y: -36, r: 88, color: 0xf65d68, alpha: 0.28 },
-      { x: 650, y: 180, r: 112, color: 0x33c17b, alpha: 0.24 },
-      { x: -90, y: 620, r: 126, color: 0x9b6dff, alpha: 0.23 },
-      { x: 580, y: 720, r: 130, color: 0xffcf4a, alpha: 0.22 }
+      { x: -150, y: 118, r: 118, color: 0xffffff, alpha: 0.22 },
+      { x: 96, y: -66, r: 86, color: 0xff8fc2, alpha: 0.22 },
+      { x: 405, y: -32, r: 104, color: 0xff6fae, alpha: 0.18 },
+      { x: 628, y: 180, r: 130, color: 0xffc7e2, alpha: 0.2 },
+      { x: -86, y: this.worldHeight - 124, r: 142, color: 0xd9b4ff, alpha: 0.16 },
+      { x: 574, y: this.worldHeight - 36, r: 150, color: 0xffffff, alpha: 0.18 }
     ];
 
     bubbleBackdrops.forEach((bubble) => {
-      sky.fillStyle(bubble.color, bubble.alpha);
-      sky.fillCircle(bubble.x, bubble.y, bubble.r);
-      sky.lineStyle(4, 0xffffff, 0.2);
-      sky.strokeCircle(bubble.x, bubble.y, bubble.r - 5);
+      this.sky!.fillStyle(bubble.color, bubble.alpha);
+      this.sky!.fillCircle(bubble.x, bubble.y, bubble.r);
+      this.sky!.lineStyle(4, 0xffffff, 0.2);
+      this.sky!.strokeCircle(bubble.x, bubble.y, bubble.r - 5);
     });
 
-    const playfield = this.add.graphics();
-    playfield.fillStyle(0xfffbef, 0.94);
-    playfield.fillRoundedRect(20, 64, WIDTH - 40, 604, 6);
-    playfield.lineStyle(3, 0xffd166, 0.95);
-    playfield.strokeRoundedRect(20, 64, WIDTH - 40, 604, 6);
+    this.playfield.clear();
+    this.playfield.fillStyle(0xffffff, 0.74);
+    this.playfield.fillRoundedRect(20, 64, WIDTH - 40, playfieldBottom - 64, 6);
+    this.playfield.lineStyle(3, 0xffffff, 0.85);
+    this.playfield.strokeRoundedRect(20, 64, WIDTH - 40, playfieldBottom - 64, 6);
 
     const wallWidth = 24;
-    const walls = this.add.graphics();
-    this.drawBrickWall(walls, GRID_LEFT - wallWidth, 64, wallWidth, 584);
-    this.drawBrickWall(walls, WIDTH - GRID_LEFT, 64, wallWidth, 584, true);
+    this.walls.clear();
+    this.drawBrickWall(this.walls, GRID_LEFT - wallWidth, 64, wallWidth, wallBottom - 64);
+    this.drawBrickWall(this.walls, WIDTH - GRID_LEFT, 64, wallWidth, wallBottom - 64, true);
 
-    const floor = this.add.graphics();
-    floor.fillGradientStyle(0x6a4cff, 0x00b8ff, 0x25d366, 0xffcf4a, 0.95);
-    floor.fillRect(0, 648, WIDTH, 72);
-    floor.lineStyle(3, 0xff4f6d, 0.85);
-    floor.lineBetween(36, DANGER_Y, WIDTH - 36, DANGER_Y);
+    this.floor.clear();
+    this.floor.fillGradientStyle(0xffffff, 0xf5fbff, 0xdff7ff, 0xfff4da, 0.98);
+    this.floor.fillRoundedRect(-8, floorTop, WIDTH + 16, this.worldHeight - floorTop + 16, 22);
+    this.floor.fillStyle(0x8de8ff, 0.16);
+    this.floor.fillCircle(76, this.worldHeight - 26, 48);
+    this.floor.fillStyle(0xff9fc7, 0.16);
+    this.floor.fillCircle(382, this.worldHeight - 30, 58);
+    this.floor.fillStyle(0xffd166, 0.18);
+    this.floor.fillEllipse(SHOOTER_X, this.shooterY + 22, 154, 34, 32);
+    this.floor.lineStyle(3, 0xffffff, 0.78);
+    this.floor.lineBetween(18, floorTop + 4, WIDTH - 18, floorTop + 4);
+    this.floor.lineStyle(3, 0xff6f91, 0.62);
+    this.floor.lineBetween(36, this.dangerY, WIDTH - 36, this.dangerY);
   }
 
   private drawBrickWall(
@@ -342,85 +390,113 @@ export class GameScene extends Phaser.Scene {
 
   private createHud() {
     this.addSharpText(28, 24, "Bubble Shooter", {
-      color: "#f9f7ef",
+      color: "#28435a",
       fontFamily: "Inter, Arial",
       fontSize: "22px",
       fontStyle: "700"
     });
     this.scoreText = this.addSharpText(270, 20, "", {
-      color: "#f9f7ef",
+      color: "#28435a",
       fontFamily: "Inter, Arial",
       fontSize: "17px",
       fontStyle: "700"
     });
     this.comboText = this.addSharpText(270, 41, "", {
-      color: "#ffe28a",
+      color: "#ff6f91",
       fontFamily: "Inter, Arial",
       fontSize: "13px",
       fontStyle: "700"
     });
     this.createButton(418, 31, 72, 28, "PAUSE", () => this.pauseGame(), 6);
 
-    this.addSharpText(32, 676, "NEXT", {
-      color: "#dceaf0",
+    this.nextLabel = this.addSharpText(32, this.worldHeight - 44, "NEXT", {
+      color: "#385066",
       fontFamily: "Inter, Arial",
       fontSize: "12px",
       fontStyle: "700"
     });
-    this.nextPreview = this.setBubbleScale(this.add.image(84, 681, this.textureKey("blue")), 0.82);
+    this.nextPreview = this.setBubbleScale(this.add.image(84, this.worldHeight - 39, this.textureKey("blue")), 0.82);
   }
 
   private createShooter() {
-    const base = this.add.graphics();
-    base.fillStyle(0x17252f, 1);
-    base.fillCircle(0, 0, 33);
-    base.lineStyle(3, 0x7ed4ff, 0.7);
-    base.strokeCircle(0, 0, 33);
+    const shadow = this.add.graphics();
+    shadow.fillStyle(0x31516a, 0.2);
+    shadow.fillEllipse(0, 12, 76, 28);
 
-    const barrel = this.add.rectangle(0, -27, 12, 54, 0x223b48).setOrigin(0.5, 1);
+    const barrel = this.add.graphics();
+    barrel.fillStyle(0x1e5d72, 1);
+    barrel.fillRoundedRect(-12, -62, 24, 62, 10);
+    barrel.fillStyle(0x3fd1ff, 0.42);
+    barrel.fillRoundedRect(-7, -58, 6, 49, 4);
+    barrel.fillStyle(0x123847, 1);
+    barrel.fillRoundedRect(-17, -72, 34, 18, 9);
+    barrel.fillStyle(0xffffff, 0.28);
+    barrel.fillRoundedRect(-10, -68, 20, 5, 3);
+    barrel.lineStyle(2, 0xffffff, 0.38);
+    barrel.strokeRoundedRect(-17, -72, 34, 18, 9);
+
+    const base = this.add.graphics();
+    base.fillStyle(0x2f9fba, 1);
+    base.fillCircle(0, 0, 38);
+    base.fillStyle(0xb9f3ff, 0.72);
+    base.fillCircle(-8, -10, 24);
+    base.fillStyle(0x163b4e, 1);
+    base.fillCircle(0, 0, 29);
+    base.fillStyle(0xffffff, 0.16);
+    base.fillEllipse(-7, -12, 36, 20, 32);
+    base.lineStyle(3, 0xffffff, 0.62);
+    base.strokeCircle(0, 0, 38);
+    base.lineStyle(2, 0x0e2b38, 0.34);
+    base.strokeCircle(0, 0, 29);
+
     this.currentPreview = this.setBubbleScale(this.add.image(0, 0, this.textureKey("red")));
-    this.shooter = this.add.container(SHOOTER_X, SHOOTER_Y, [barrel, base, this.currentPreview]);
+    this.currentPreview.setDepth(2);
+    this.shooter = this.add.container(SHOOTER_X, this.shooterY, [shadow, barrel, base, this.currentPreview]);
+    this.shooter.setDepth(5);
   }
 
   private createAimDots() {
     for (let i = 0; i < 19; i += 1) {
-      const dot = this.add.circle(SHOOTER_X, SHOOTER_Y, 3.5, 0x293642, 0.45);
+      const dot = this.add.circle(SHOOTER_X, this.shooterY, 4, 0x39c9ff, 0.7).setDepth(4);
+      dot.setStrokeStyle(2, 0xffffff, 0.76);
       this.aimDots.push(dot);
     }
   }
 
   private createMenuOverlay() {
-    const tint = this.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT, 0x101820, 0.72);
-    const title = this.addSharpText(WIDTH / 2, 210, "Bubble Shooter", {
+    const centerY = this.worldHeight / 2;
+    const tint = this.add.rectangle(WIDTH / 2, centerY, WIDTH, this.worldHeight, 0x101820, 0.72);
+    const title = this.addSharpText(WIDTH / 2, centerY - 150, "Bubble Shooter", {
       color: "#ffffff",
       fontFamily: "Inter, Arial",
       fontSize: "38px",
       fontStyle: "800"
     }).setOrigin(0.5);
-    const wild = this.setBubbleScale(this.add.image(WIDTH / 2, 282, this.textureKey("wild")), 1.25);
-    const subtitle = this.addSharpText(WIDTH / 2, 338, "Match colors. Chain combos. Wild bubbles match anything.", {
+    const wild = this.setBubbleScale(this.add.image(WIDTH / 2, centerY - 78, this.textureKey("wild")), 1.25);
+    const subtitle = this.addSharpText(WIDTH / 2, centerY - 22, "Match colors. Chain combos. Wild bubbles match anything.", {
       align: "center",
       color: "#cfeaf5",
       fontFamily: "Inter, Arial",
       fontSize: "16px",
       wordWrap: { width: 330 }
     }).setOrigin(0.5);
-    const play = this.createButton(WIDTH / 2, 420, 168, 46, "PLAY", () => this.resetGame(true), 31);
+    const play = this.createButton(WIDTH / 2, centerY + 60, 168, 46, "PLAY", () => this.resetGame(true), 31);
     this.menuOverlay = this.add.container(0, 0, [tint, title, wild, subtitle, play]);
     this.menuOverlay.setDepth(30);
   }
 
   private createPauseOverlay() {
-    const tint = this.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT, 0x101820, 0.7);
-    const title = this.addSharpText(WIDTH / 2, 250, "Paused", {
+    const centerY = this.worldHeight / 2;
+    const tint = this.add.rectangle(WIDTH / 2, centerY, WIDTH, this.worldHeight, 0x101820, 0.7);
+    const title = this.addSharpText(WIDTH / 2, centerY - 110, "Paused", {
       color: "#ffffff",
       fontFamily: "Inter, Arial",
       fontSize: "34px",
       fontStyle: "800"
     }).setOrigin(0.5);
-    const resume = this.createButton(WIDTH / 2, 330, 168, 42, "RESUME", () => this.resumeGame(), 31);
-    const restart = this.createButton(WIDTH / 2, 386, 168, 42, "RESTART", () => this.resetGame(true), 31);
-    const menu = this.createButton(WIDTH / 2, 442, 168, 42, "MENU", () => {
+    const resume = this.createButton(WIDTH / 2, centerY - 30, 168, 42, "RESUME", () => this.resumeGame(), 31);
+    const restart = this.createButton(WIDTH / 2, centerY + 26, 168, 42, "RESTART", () => this.resetGame(true), 31);
+    const menu = this.createButton(WIDTH / 2, centerY + 82, 168, 42, "MENU", () => {
       this.resetGame(false);
       this.showMenu();
     }, 31);
@@ -430,22 +506,23 @@ export class GameScene extends Phaser.Scene {
   }
 
   private createResultOverlay() {
-    const tint = this.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT, 0x101820, 0.78);
-    this.resultTitle = this.addSharpText(WIDTH / 2, 220, "", {
+    const centerY = this.worldHeight / 2;
+    const tint = this.add.rectangle(WIDTH / 2, centerY, WIDTH, this.worldHeight, 0x101820, 0.78);
+    this.resultTitle = this.addSharpText(WIDTH / 2, centerY - 140, "", {
       color: "#ffffff",
       fontFamily: "Inter, Arial",
       fontSize: "34px",
       fontStyle: "800"
     }).setOrigin(0.5);
-    this.resultStats = this.addSharpText(WIDTH / 2, 300, "", {
+    this.resultStats = this.addSharpText(WIDTH / 2, centerY - 60, "", {
       align: "center",
       color: "#dceaf0",
       fontFamily: "Inter, Arial",
       fontSize: "17px",
       lineSpacing: 8
     }).setOrigin(0.5);
-    const retry = this.createButton(WIDTH / 2, 410, 168, 42, "PLAY AGAIN", () => this.resetGame(true), 31);
-    const menu = this.createButton(WIDTH / 2, 466, 168, 42, "MENU", () => {
+    const retry = this.createButton(WIDTH / 2, centerY + 50, 168, 42, "PLAY AGAIN", () => this.resetGame(true), 31);
+    const menu = this.createButton(WIDTH / 2, centerY + 106, 168, 42, "MENU", () => {
       this.resetGame(false);
       this.showMenu();
     }, 31);
@@ -525,11 +602,38 @@ export class GameScene extends Phaser.Scene {
   private resizeCamera() {
     const canvasWidth = this.scale.width;
     const canvasHeight = this.scale.height;
-    const zoom = Math.min(canvasWidth / WIDTH, canvasHeight / HEIGHT);
+    const zoom = this.updateResponsiveMetrics();
+    this.redrawBackdrop();
+    this.layoutResponsiveObjects();
 
     this.cameras.main.setViewport(0, 0, canvasWidth, canvasHeight);
     this.cameras.main.setZoom(zoom);
-    this.cameras.main.centerOn(WIDTH / 2, HEIGHT / 2);
+    this.cameras.main.centerOn(WIDTH / 2, this.worldHeight / 2);
+  }
+
+  private updateResponsiveMetrics() {
+    const canvasWidth = this.scale.width || window.innerWidth;
+    const canvasHeight = this.scale.height || window.innerHeight;
+    const portrait = canvasHeight >= canvasWidth;
+    const zoom = portrait ? canvasWidth / WIDTH : Math.min(canvasWidth / WIDTH, canvasHeight / HEIGHT);
+
+    this.worldHeight = portrait ? Math.max(HEIGHT, canvasHeight / zoom) : HEIGHT;
+    this.shooterY = this.worldHeight - 65;
+    this.dangerY = this.shooterY - 51;
+
+    return zoom;
+  }
+
+  private layoutResponsiveObjects() {
+    this.shooter?.setPosition(SHOOTER_X, this.shooterY);
+    this.nextLabel?.setPosition(32, this.worldHeight - 44);
+    this.nextPreview?.setPosition(84, this.worldHeight - 39);
+    this.lastAimShooterY = Number.NaN;
+    this.drawAim();
+  }
+
+  private floorTop() {
+    return this.shooterY - 13;
   }
 
   private handleAim(pointer: Phaser.Input.Pointer) {
@@ -541,16 +645,30 @@ export class GameScene extends Phaser.Scene {
     this.syncAimToPointer(pointer);
   }
 
-  private syncAimToPointer(pointer: Phaser.Input.Pointer) {
+  private syncAimToPointer(pointer: Phaser.Input.Pointer, skipIfUnchanged = false) {
     const point = pointer.positionToCamera(this.cameras.main) as Phaser.Math.Vector2;
+    if (
+      skipIfUnchanged
+      && Math.abs(point.x - this.lastAimPointerX) < 0.5
+      && Math.abs(point.y - this.lastAimPointerY) < 0.5
+      && this.lastAimShooterY === this.shooterY
+    ) {
+      return;
+    }
+
+    this.lastAimPointerX = point.x;
+    this.lastAimPointerY = point.y;
+    this.lastAimShooterY = this.shooterY;
+
     const dx = point.x - SHOOTER_X;
-    const dy = point.y - SHOOTER_Y;
+    const dy = point.y - this.shooterY;
     let angle = Math.atan2(dy, dx);
     const min = Phaser.Math.DegToRad(-165);
     const max = Phaser.Math.DegToRad(-15);
     angle = Phaser.Math.Clamp(angle, min, max);
     this.aimAngle = angle;
     this.shooter.rotation = angle + Math.PI / 2;
+    this.currentPreview.rotation = -this.shooter.rotation;
     this.drawAim();
   }
 
@@ -566,21 +684,25 @@ export class GameScene extends Phaser.Scene {
       dot.setVisible(Boolean(point));
       if (point) {
         dot.setPosition(point.x, point.y);
+        const fade = 1 - index / this.aimDots.length;
+        const color = index % 2 === 0 ? 0x20d5ff : 0xff6fbd;
+        const strokeColor = index % 2 === 0 ? 0x067ca8 : 0xa82075;
+        dot.setRadius(2.6 + fade * 3.4);
+        dot.setFillStyle(color, 0.24 + fade * 0.68);
+        dot.setStrokeStyle(1.8, strokeColor, 0.22 + fade * 0.5);
       }
     });
   }
 
   private projectAimPath() {
     const points: Phaser.Math.Vector2[] = [];
-    let x = SHOOTER_X;
-    let y = SHOOTER_Y;
     let vx = Math.cos(this.aimAngle);
     const vy = Math.sin(this.aimAngle);
+    let x = SHOOTER_X + vx * AIM_START_OFFSET;
+    let y = this.shooterY + vy * AIM_START_OFFSET;
     const spacing = 24;
 
     for (let i = 0; i < this.aimDots.length; i += 1) {
-      x += vx * spacing;
-      y += vy * spacing;
       if (x <= GRID_LEFT + RADIUS) {
         x = GRID_LEFT + RADIUS;
         vx *= -1;
@@ -593,6 +715,8 @@ export class GameScene extends Phaser.Scene {
         break;
       }
       points.push(new Phaser.Math.Vector2(x, y));
+      x += vx * spacing;
+      y += vy * spacing;
     }
     return points;
   }
@@ -603,20 +727,31 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.syncAimToPointer(this.input.activePointer);
-    const speed = 660;
     const image = this.setBubbleScale(
-      this.add.image(SHOOTER_X, SHOOTER_Y - 24, this.textureKey(this.currentColor)).setDepth(5)
+      this.add.image(SHOOTER_X, this.shooterY - 24, this.textureKey(this.currentColor)).setDepth(5)
     );
     this.flying = {
       color: this.currentColor,
       image,
-      vx: Math.cos(this.aimAngle) * speed,
-      vy: Math.sin(this.aimAngle) * speed
+      vx: Math.cos(this.aimAngle) * SHOT_START_SPEED,
+      vy: Math.sin(this.aimAngle) * SHOT_START_SPEED
     };
     this.currentColor = this.nextColor;
     this.nextColor = this.randomShotColor();
     this.shots += 1;
-    this.refreshPreviews();
+    this.refreshPreviews(true);
+  }
+
+  private accelerateFlyingBubble(bubble: FlyingBubble, step: number) {
+    const speed = Math.hypot(bubble.vx, bubble.vy);
+    if (speed <= 0 || speed >= SHOT_MAX_SPEED) {
+      return;
+    }
+
+    const nextSpeed = Math.min(SHOT_MAX_SPEED, speed + SHOT_ACCELERATION * step);
+    const multiplier = nextSpeed / speed;
+    bubble.vx *= multiplier;
+    bubble.vy *= multiplier;
   }
 
   private landFlyingBubble() {
@@ -728,9 +863,32 @@ export class GameScene extends Phaser.Scene {
 
   private finishTurn(scored: boolean) {
     this.refreshHud();
-    this.isResolving = false;
-    this.drawAim();
-    this.checkEndState();
+    if (this.grid.size === 0) {
+      this.isResolving = false;
+      this.checkEndState();
+      return;
+    }
+
+    const completeTurn = () => {
+      this.isResolving = false;
+      this.drawAim();
+      this.checkEndState();
+    };
+
+    if (this.shots % PRESSURE_EVERY_SHOTS !== 0) {
+      completeTurn();
+      return;
+    }
+
+    const startPressure = () => this.addPressureRow(() => {
+      completeTurn();
+    });
+
+    if (scored) {
+      startPressure();
+    } else {
+      this.time.delayedCall(210, startPressure);
+    }
   }
 
   private popBubbles(keys: string[], onComplete: () => void) {
@@ -856,7 +1014,7 @@ export class GameScene extends Phaser.Scene {
       this.grid.delete(key);
       this.tweens.add({
         targets: bubble.image,
-        y: HEIGHT + 48,
+        y: this.worldHeight + 48,
         angle: Phaser.Math.Between(-140, 140),
         alpha: 0,
         duration: 520,
@@ -872,6 +1030,75 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  private addPressureRow(onComplete: () => void) {
+    const existingBubbles = Array.from(this.grid.values()).sort((a, b) => b.row - a.row);
+    const addedBubbles: GridBubble[] = [];
+
+    this.grid.clear();
+    this.pressureRows += 1;
+    existingBubbles.forEach((bubble) => {
+      bubble.row += 1;
+      this.grid.set(this.key(bubble.row, bubble.col), bubble);
+    });
+
+    const pressureCols = this.randomPressureRowCols();
+    pressureCols.forEach((col) => {
+      const bubble = this.addGridBubble(0, col, this.randomAvailablePlayColor());
+      const target = this.gridToWorld(bubble.row, bubble.col);
+      bubble.image.setPosition(target.x, target.y - ROW_GAP);
+      bubble.image.setAlpha(0);
+      addedBubbles.push(bubble);
+    });
+
+    const movers = [...existingBubbles, ...addedBubbles];
+    let remaining = movers.length;
+    const finishOne = () => {
+      remaining -= 1;
+      if (remaining === 0) {
+        onComplete();
+      }
+    };
+
+    movers.forEach((bubble) => {
+      const target = this.gridToWorld(bubble.row, bubble.col);
+
+      this.tweens.killTweensOf(bubble.image);
+      bubble.image.setDepth(bubble.row === 0 ? 3 : 2);
+      this.tweens.add({
+        targets: bubble.image,
+        x: target.x,
+        y: target.y,
+        alpha: 1,
+        duration: 240,
+        ease: "Sine.easeInOut",
+        onComplete: () => {
+          bubble.image.setPosition(target.x, target.y);
+          this.setBubbleScale(bubble.image);
+          bubble.image.setDepth(2);
+          finishOne();
+        }
+      });
+    });
+  }
+
+  private randomPressureRowCols() {
+    const cols: number[] = [];
+    for (let col = 0; col < COLS; col += 1) {
+      if (Math.random() < PRESSURE_ROW_FILL_CHANCE) {
+        cols.push(col);
+      }
+    }
+
+    while (cols.length < 6) {
+      const col = Phaser.Math.Between(0, COLS - 1);
+      if (!cols.includes(col)) {
+        cols.push(col);
+      }
+    }
+
+    return cols.sort((a, b) => a - b);
+  }
+
   private checkEndState() {
     if (this.grid.size === 0) {
       this.endGame("You cleared it!");
@@ -879,7 +1106,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     const hasReachedDanger = Array.from(this.grid.values()).some((bubble) => {
-      return this.gridToWorld(bubble.row, bubble.col).y + RADIUS >= DANGER_Y;
+      return this.gridToWorld(bubble.row, bubble.col).y + RADIUS >= this.dangerY;
     });
 
     if (hasReachedDanger) {
@@ -1056,7 +1283,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private neighborCells(row: number, col: number) {
-    const diagonal = row % 2 === 0
+    const diagonal = this.rowParity(row) === 0
       ? [
         { row: row - 1, col: col - 1 },
         { row: row - 1, col },
@@ -1079,9 +1306,13 @@ export class GameScene extends Phaser.Scene {
 
   private gridToWorld(row: number, col: number) {
     return {
-      x: GRID_LEFT + RADIUS + col * DIAMETER + (row % 2) * RADIUS,
+      x: GRID_LEFT + RADIUS + col * DIAMETER + this.rowParity(row) * RADIUS,
       y: GRID_TOP + RADIUS + row * ROW_GAP
     };
+  }
+
+  private rowParity(row: number) {
+    return Phaser.Math.Wrap(row - this.pressureRows, 0, 2);
   }
 
   private refreshHud() {
@@ -1089,9 +1320,33 @@ export class GameScene extends Phaser.Scene {
     this.comboText.setText(this.combo > 1 ? `Combo x${this.combo}` : "Combo x1");
   }
 
-  private refreshPreviews() {
+  private refreshPreviews(animateCurrent = false) {
     this.currentPreview.setTexture(this.textureKey(this.currentColor));
     this.nextPreview.setTexture(this.textureKey(this.nextColor));
+
+    if (animateCurrent) {
+      this.animateCurrentPreviewLoad();
+    }
+  }
+
+  private animateCurrentPreviewLoad() {
+    this.tweens.killTweensOf(this.currentPreview);
+    this.currentPreview.setAlpha(0);
+    this.currentPreview.setPosition(0, 36);
+    this.currentPreview.setScale(this.bubbleScale(0.72));
+
+    this.tweens.add({
+      targets: this.currentPreview,
+      y: 0,
+      alpha: 1,
+      scale: this.bubbleScale(1),
+      duration: 210,
+      ease: "Back.easeOut",
+      onComplete: () => {
+        this.currentPreview.setPosition(0, 0);
+        this.setBubbleScale(this.currentPreview);
+      }
+    });
   }
 
   private randomShotColor() {
